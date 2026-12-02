@@ -1,11 +1,11 @@
-import { CatalogCard, rarityTier } from '../data/models';
-import { openPack } from './pack';
+import { CatalogCard } from '../data/models';
+import { openPack, packSize } from './pack';
 
-function card(index: number, rarity: string): CatalogCard {
+function card(game: string, index: number, rarity: string): CatalogCard {
   const number = `BT1-${String(index).padStart(3, '0')}`;
   return {
-    id: `digimon:${number}`,
-    game: 'digimon',
+    id: `${game}:${number}`,
+    game,
     number,
     setCode: 'BT1',
     setName: '',
@@ -19,15 +19,15 @@ function card(index: number, rarity: string): CatalogCard {
   };
 }
 
-const set = [
-  ...Array.from({ length: 30 }, (_, i) => card(i, 'C')),
-  ...Array.from({ length: 20 }, (_, i) => card(100 + i, 'U')),
-  ...Array.from({ length: 10 }, (_, i) => card(200 + i, 'R')),
-  ...Array.from({ length: 5 }, (_, i) => card(300 + i, 'SR')),
-  ...Array.from({ length: 2 }, (_, i) => card(400 + i, 'SEC')),
-];
+function setOf(game: string, counts: Record<string, number>): CatalogCard[] {
+  let index = 0;
+  return Object.entries(counts).flatMap(([rarity, count]) => Array.from({ length: count }, () => card(game, index++, rarity)));
+}
 
-/** A seeded generator, so the odds test is the same on every run. */
+const digimon = setOf('digimon', { C: 30, U: 20, R: 10, SR: 5, SEC: 2 });
+const palworld = setOf('palworld', { C: 34, U: 30, R: 24, RR: 12, SSS: 1 });
+
+/** A seeded generator, so the odds tests are the same on every run. */
 function seeded(seed: number): () => number {
   return () => {
     seed = (seed * 1664525 + 1013904223) % 2 ** 32;
@@ -35,32 +35,58 @@ function seeded(seed: number): () => number {
   };
 }
 
+const count = (pack: CatalogCard[], rarity: string) => pack.filter(c => c.rarity === rarity).length;
+
 describe('openPack', () => {
-  it('fills the pack without repeats and reveals the best card last', () => {
-    const pack = openPack(set, 12, seeded(1));
+  it('fills a Digimon pack like the real one, without repeats, best card last', () => {
+    const pack = openPack(digimon, 'digimon', seeded(1));
+    expect(pack.length).toBe(packSize('digimon'));
     expect(pack.length).toBe(12);
     expect(new Set(pack.map(c => c.id)).size).toBe(12);
+    expect(count(pack, 'C')).toBe(7);
+    expect(count(pack, 'U')).toBe(3);
+    expect(count(pack, 'R') + count(pack, 'SR') + count(pack, 'SEC')).toBe(2);
     const ranks = pack.map(c => ['C', 'U', 'R', 'SR', 'SEC'].indexOf(c.rarity));
     expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
   });
 
-  it('hits a rare or better about as often as the odds say', () => {
+  it('hits Digimon Super and Secret Rares at real-world rates', () => {
     const random = seeded(42);
-    let hits = 0;
-    let chase = 0;
-    for (let i = 0; i < 2000; i++) {
-      const last = openPack(set, 12, random).at(-1)!;
-      if (rarityTier(last) !== 'common') hits++;
-      if (rarityTier(last) === 'ultra') chase++;
+    let super_ = 0;
+    let secret = 0;
+    for (let i = 0; i < 4000; i++) {
+      const pack = openPack(digimon, 'digimon', random);
+      super_ += count(pack, 'SR');
+      secret += count(pack, 'SEC');
     }
-    expect(hits / 2000).toBeGreaterThan(0.38);
-    expect(hits / 2000).toBeLessThan(0.52);
-    expect(chase / 2000).toBeGreaterThan(0.06);
-    expect(chase / 2000).toBeLessThan(0.14);
+    expect(super_ / 4000).toBeGreaterThan(0.26);
+    expect(super_ / 4000).toBeLessThan(0.33);
+    expect(secret / 4000).toBeGreaterThan(0.012);
+    expect(secret / 4000).toBeLessThan(0.035);
+  });
+
+  it('gives Palworld 7 cards with a Double Rare about one pack in three', () => {
+    const random = seeded(7);
+    let doubles = 0;
+    for (let i = 0; i < 3000; i++) {
+      const pack = openPack(palworld, 'palworld', random);
+      expect(pack.length).toBe(7);
+      expect(count(pack, 'C')).toBe(4);
+      expect(count(pack, 'U')).toBe(2);
+      expect(count(pack, 'SSS')).toBe(0);
+      doubles += count(pack, 'RR');
+    }
+    expect(doubles / 3000).toBeGreaterThan(0.29);
+    expect(doubles / 3000).toBeLessThan(0.37);
+  });
+
+  it('falls back to a generic pack when the set has no card for a slot', () => {
+    const trial = setOf('palworld', { TD: 20, TDR: 2 });
+    expect(openPack(trial, 'palworld', seeded(3)).length).toBe(7);
   });
 
   it('copes with a tiny set by allowing repeats', () => {
-    expect(openPack([card(1, 'P')], 5).length).toBe(5);
-    expect(openPack([], 5)).toEqual([]);
+    expect(openPack([card('digimon', 1, 'P')], 'digimon').length).toBe(12);
+    expect(openPack([], 'digimon')).toEqual([]);
   });
 });

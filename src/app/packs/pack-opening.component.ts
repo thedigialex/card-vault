@@ -972,7 +972,7 @@ export class PackOpeningComponent implements OnInit {
     this.size = packSize(this.gameId);
     this.hue = [...this.setCode].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 360, 7);
     this.cover = [...this.cards].sort((a, b) => rarityRank(b) - rarityRank(a))[0];
-    this.pulls.set(openPack(this.cards, this.size));
+    this.pulls.set(openPack(this.cards, this.gameId));
   }
 
   protected readonly tierOf = rarityTier;
@@ -1074,7 +1074,7 @@ export class PackOpeningComponent implements OnInit {
   }
 
   protected again(): void {
-    this.pulls.set(openPack(this.cards, this.size));
+    this.pulls.set(openPack(this.cards, this.gameId));
     this.index.set(0);
     this.flipped.set(false);
     this.tear.set(0);

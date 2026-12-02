@@ -389,6 +389,11 @@ ion-tab-button ion-icon {
   background: var(--ion-background-color-step-150, #22262f);
 }
 
+/* A sideways scan waiting for its turned copy: whole, never cropped by a card-shaped frame. */
+img.landscape {
+  object-fit: contain !important;
+}
+
 .empty-state {
   display: flex;
   flex-direction: column;

@@ -8,6 +8,8 @@ import { VaultDb } from '../data/db';
 const MUST_STORE_HOSTS = ['images.ygoprodeck.com'];
 const DIR = 'card-images';
 const MAX_PARALLEL = 4;
+/** Marks the turned copy of a landscape scan; a hash never reaches the file name's extension. */
+const PORTRAIT = '#portrait';
 
 /** cyrb53: a stable short file name per URL. */
 function hashOf(text: string): string {
@@ -95,6 +97,27 @@ export class ImageStore {
     return job;
   }
 
+  /** The saved upright-in-a-card-frame copy of a landscape scan, when there is one. */
+  portraitSrc(url: string): string | undefined {
+    return this.localSrc(url + PORTRAIT);
+  }
+
+  /**
+   * Saves a landscape scan turned a quarter clockwise, so it fills a card-shaped frame the way it sits
+   * in a binder. Works from the saved file, since a remote image without CORS can't be read back.
+   */
+  savePortrait(url: string): Promise<string | undefined> {
+    const key = url + PORTRAIT;
+    const hit = this.localSrc(key);
+    if (hit) return Promise.resolve(hit);
+    let job = this.pending.get(key);
+    if (!job) {
+      job = this.turn(url, key).finally(() => this.pending.delete(key));
+      this.pending.set(key, job);
+    }
+    return job;
+  }
+
   async usage(): Promise<ImageUsage> {
     if (!this.native) return { files: 0, bytes: 0 };
     try {
@@ -153,6 +176,30 @@ export class ImageStore {
       if (response.status !== 200 || typeof response.data !== 'string' || !response.data) return undefined;
       await this.write(fileNameOf(url), response.data);
       return this.localSrc(url);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async turn(url: string, key: string): Promise<string | undefined> {
+    try {
+      const local = await this.save(url);
+      if (!local) return undefined;
+      const image = new Image();
+      image.src = local;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalHeight;
+      canvas.height = image.naturalWidth;
+      const context = canvas.getContext('2d');
+      if (!context) return undefined;
+      context.translate(canvas.width, 0);
+      context.rotate(Math.PI / 2);
+      context.drawImage(image, 0, 0);
+      const name = fileNameOf(key);
+      const type = name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+      await this.write(name, canvas.toDataURL(type, 0.92).split(',')[1] ?? '');
+      return this.localSrc(key);
     } catch {
       return undefined;
     }

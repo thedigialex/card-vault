@@ -13,11 +13,12 @@ import {
   ModalController,
 } from '@ionic/angular';
 import { addIcons } from 'ionicons';
-import { chevronBack, chevronForward, closeOutline } from 'ionicons/icons';
+import { chevronBack, chevronForward, closeOutline, refreshOutline } from 'ionicons/icons';
 
 import { CatalogCard, rarityTier } from '../data/models';
 import { MoneyPipe } from '../prices/money.pipe';
 import { PriceService } from '../prices/price.service';
+import { ImageStore } from '../shared/image-store.service';
 
 const MAX_SCALE = 6;
 const DOUBLE_TAP_MS = 300;
@@ -40,6 +41,25 @@ interface Lean {
 
 const clamp = (value: number) => Math.max(-1, Math.min(1, value));
 
+/** Whether sideways cards open turned upright; the last way the user left one. */
+const UPRIGHT_KEY = 'card-vault.upright-sideways';
+
+function readUpright(): boolean {
+  try {
+    return localStorage.getItem(UPRIGHT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveUpright(upright: boolean): void {
+  try {
+    localStorage.setItem(UPRIGHT_KEY, upright ? '1' : '0');
+  } catch {
+    // Storage blocked; the choice just isn't remembered.
+  }
+}
+
 @Component({
   selector: 'app-card-viewer',
   imports: [CardSrcDirective,
@@ -56,6 +76,11 @@ const clamp = (value: number) => Math.max(-1, Math.min(1, value));
           }
         </ion-title>
         <ion-buttons slot="end">
+          @if (tab() === 'image') {
+            <ion-button aria-label="Rotate card" (click)="rotate()">
+              <ion-icon slot="icon-only" name="refresh-outline" class="ccw" />
+            </ion-button>
+          }
           <ion-button aria-label="Close" (click)="modals.dismiss()">
             <ion-icon slot="icon-only" name="close-outline" />
           </ion-button>
@@ -79,7 +104,7 @@ const clamp = (value: number) => Math.max(-1, Math.min(1, value));
             (pointercancel)="up($event)"
           >
             @for (shown of [card]; track shown.id) {
-              <div class="deal" [attr.data-from]="dealFrom()">
+              <div class="deal" [class.turned]="quarter() % 2 === 1" [attr.data-from]="dealFrom()">
                 <div
                   class="card"
                   [class.tracking]="tracking()"
@@ -91,7 +116,7 @@ const clamp = (value: number) => Math.max(-1, Math.min(1, value));
                   [style.--sx.px]="light().shadowX"
                   [style.--sy.px]="light().shadowY"
                 >
-                  <img [cardSrc]="bigImage()" [alt]="shown.name" draggable="false" />
+                  <img [cardSrc]="bigImage()" [alt]="shown.name" draggable="false" (load)="imageLoaded($event)" />
                   @if (tier() !== 'common') {
                     <span class="holo"></span>
                     <span class="shimmer"></span>
@@ -193,6 +218,13 @@ const clamp = (value: number) => Math.max(-1, Math.min(1, value));
       gap: 14px;
       animation: deal-up 420ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
     }
+    /* Turned a quarter, the card's height runs across the screen, so it has to fit the width instead. */
+    .deal.turned {
+      --w: min(92cqw * 63 / 88, 80cqh);
+    }
+    .ccw {
+      transform: scaleX(-1);
+    }
     .deal[data-from='right'] {
       animation-name: deal-right;
     }
@@ -228,6 +260,7 @@ const clamp = (value: number) => Math.max(-1, Math.min(1, value));
       box-shadow: var(--sx, 0px) calc(var(--sy, 0px) + 16px) 38px rgb(0 0 0 / 0.65);
       transition:
         transform 520ms cubic-bezier(0.2, 1.5, 0.4, 1),
+        width 520ms ease,
         box-shadow 520ms ease;
       img {
         display: block;
@@ -478,6 +511,7 @@ const clamp = (value: number) => Math.max(-1, Math.min(1, value));
 export class CardViewerComponent implements OnInit {
   protected readonly modals = inject(ModalController);
   protected readonly prices = inject(PriceService);
+  private readonly images = inject(ImageStore);
 
   card?: CatalogCard;
   /** The cards to swipe through; defaults to just `card`. */
@@ -499,6 +533,13 @@ export class CardViewerComponent implements OnInit {
     return card.imageLarge ?? this.prices.rowFor(card)?.image ?? card.image;
   });
 
+  /** Degrees the card is turned; only ever counts down, so each tap animates the same way round. */
+  private readonly turn = signal(0);
+  protected readonly quarter = computed(() => (((-this.turn() / 90) % 4) + 4) % 4);
+  /** The card is a landscape scan shown from its turned copy, so a quarter turn back stands it upright. */
+  private sideways = false;
+  private turnedByHand = false;
+
   protected readonly tier = computed(() => rarityTier(this.current()!));
   protected readonly dealFrom = signal<'up' | 'left' | 'right'>('up');
   private readonly touch = signal<Lean | null>(null);
@@ -515,7 +556,7 @@ export class CardViewerComponent implements OnInit {
     const drag = this.dragX();
     return (
       `translate(${this.x() + drag}px, ${this.y()}px) scale(${this.scale() * lift}) ` +
-      `rotateX(${-ny * MAX_TILT}deg) rotateY(${nx * MAX_TILT}deg) rotate(${drag * 0.035}deg)`
+      `rotateX(${-ny * MAX_TILT}deg) rotateY(${nx * MAX_TILT}deg) rotate(${drag * 0.035}deg) rotate(${this.turn()}deg)`
     );
   });
 
@@ -523,7 +564,11 @@ export class CardViewerComponent implements OnInit {
   protected readonly light = computed(() => {
     const { nx, ny } = this.lean();
     const strength = this.held() ? 1 : Math.min(1, Math.hypot(nx, ny) * 1.4) * 0.8;
-    return { x: 50 + nx * 50, y: 50 + ny * 50, strength, shadowX: -nx * 18, shadowY: -ny * 14 };
+    // The lean is on screen; the glare is drawn on the card, which may be turned.
+    const angle = (this.turn() * Math.PI) / 180;
+    const cx = nx * Math.cos(angle) + ny * Math.sin(angle);
+    const cy = -nx * Math.sin(angle) + ny * Math.cos(angle);
+    return { x: 50 + cx * 50, y: 50 + cy * 50, strength, shadowX: -nx * 18, shadowY: -ny * 14 };
   });
 
   private pointers = new Map<number, { x: number; y: number }>();
@@ -536,7 +581,7 @@ export class CardViewerComponent implements OnInit {
   private lastTap: { x: number; y: number; at: number } | null = null;
 
   constructor() {
-    addIcons({ closeOutline, chevronBack, chevronForward });
+    addIcons({ closeOutline, chevronBack, chevronForward, refreshOutline });
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const listener = (event: DeviceOrientationEvent) => this.tilted(event);
       addEventListener('deviceorientation', listener);
@@ -579,6 +624,25 @@ export class CardViewerComponent implements OnInit {
     this.index.set(next);
     this.scale.set(1);
     this.centre();
+    this.turn.set(0);
+    this.sideways = false;
+    this.turnedByHand = false;
+  }
+
+  protected rotate(): void {
+    this.turnedByHand = true;
+    this.turn.update(turn => turn - 90);
+    this.scale.set(1);
+    this.centre();
+    if (this.sideways) saveUpright(this.quarter() === 1);
+  }
+
+  /** Fires again when the turned copy of a sideways scan replaces the original. */
+  protected imageLoaded(event: Event): void {
+    const img = event.target as HTMLImageElement;
+    if (this.sideways || img.naturalWidth > img.naturalHeight || !this.images.portraitSrc(this.bigImage())) return;
+    this.sideways = true;
+    if (!this.turnedByHand && readUpright()) this.turn.set(-90);
   }
 
   protected down(event: PointerEvent): void {
